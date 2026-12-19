@@ -8,6 +8,7 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ server });
 const rooms = new Map();
+let nextPlayerId = 1;
 
 function makeCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -29,8 +30,17 @@ function send(ws, data) {
   }
 }
 
+function broadcast(room, data, except = null) {
+  for (const player of room.players) {
+    if (player !== except) {
+      send(player, data);
+    }
+  }
+}
+
 wss.on("connection", (ws) => {
   ws.roomCode = null;
+  ws.playerId = String(nextPlayerId++);
 
   ws.on("message", (raw) => {
     let msg;
@@ -38,82 +48,140 @@ wss.on("connection", (ws) => {
     try {
       msg = JSON.parse(raw.toString());
     } catch {
-      return send(ws, { type: "error", message: "Invalid message" });
+      return send(ws, {
+        type: "error",
+        message: "Invalid message"
+      });
     }
 
     if (msg.type === "create_room") {
       if (ws.roomCode) {
-        return send(ws, { type: "error", message: "Already in a room" });
+        return send(ws, {
+          type: "error",
+          message: "Already in a room"
+        });
       }
 
       const code = makeCode();
-      rooms.set(code, { host: ws, players: new Set([ws]) });
+      const room = {
+        players: new Set([ws])
+      };
+
+      rooms.set(code, room);
       ws.roomCode = code;
 
       return send(ws, {
         type: "room_created",
-        code: code
+        code: code,
+        player_id: ws.playerId
       });
     }
 
     if (msg.type === "join_room") {
       if (ws.roomCode) {
-        return send(ws, { type: "error", message: "Already in a room" });
+        return send(ws, {
+          type: "error",
+          message: "Already in a room"
+        });
       }
 
       const code = String(msg.code || "").trim().toUpperCase();
       const room = rooms.get(code);
 
       if (!room) {
-        return send(ws, { type: "error", message: "Room not found" });
+        return send(ws, {
+          type: "error",
+          message: "Room not found"
+        });
       }
 
       if (room.players.size >= 8) {
-        return send(ws, { type: "error", message: "Room is full" });
+        return send(ws, {
+          type: "error",
+          message: "Room is full"
+        });
       }
+
+      const existingPlayers = [...room.players].map(
+        (p) => p.playerId
+      );
 
       room.players.add(ws);
       ws.roomCode = code;
 
-      send(ws, { type: "room_joined", code: code });
+      send(ws, {
+        type: "room_joined",
+        code: code,
+        player_id: ws.playerId,
+        existing_players: existingPlayers
+      });
 
-      for (const player of room.players) {
-        if (player !== ws) {
-          send(player, { type: "peer_joined" });
-        }
-      }
+      broadcast(
+        room,
+        {
+          type: "peer_joined",
+          player_id: ws.playerId
+        },
+        ws
+      );
 
       return;
     }
 
     if (msg.type === "leave_room") {
-      leaveRoom(ws);
+      return leaveRoom(ws);
+    }
+
+    if (msg.type === "car_state") {
+      const room = rooms.get(ws.roomCode);
+
+      if (!room) return;
+
+      broadcast(
+        room,
+        {
+          type: "car_state",
+          player_id: ws.playerId,
+          x: Number(msg.x) || 0,
+          y: Number(msg.y) || 0,
+          z: Number(msg.z) || 0,
+          rot_y: Number(msg.rot_y) || 0,
+          speed: Number(msg.speed) || 0
+        },
+        ws
+      );
     }
   });
 
   ws.on("close", () => leaveRoom(ws));
+  ws.on("error", () => leaveRoom(ws));
 });
 
 function leaveRoom(ws) {
   const code = ws.roomCode;
+
   if (!code) return;
 
-  const room = rooms.get(code);
   ws.roomCode = null;
+
+  const room = rooms.get(code);
 
   if (!room) return;
 
   room.players.delete(ws);
 
-  for (const player of room.players) {
-    send(player, { type: "peer_left" });
-  }
+  broadcast(room, {
+    type: "peer_left",
+    player_id: ws.playerId
+  });
 
   if (room.players.size === 0) {
     rooms.delete(code);
   }
 }
 
-server.listen(process.env.PORT || 3000, "0.0.0.0", () => {
-  console.log("Multiplayer server started");
+const PORT = Number(process.env.PORT || 8080);
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Multiplayer server listening on ${PORT}`);
 });
