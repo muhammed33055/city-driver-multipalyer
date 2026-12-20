@@ -1,222 +1,221 @@
 const http = require("http");
 const { WebSocketServer } = require("ws");
 
+const PORT = process.env.PORT || 8080;
+
 const server = http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("CITY DRIVER TAXI Multiplayer Server is running!");
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("CITY DRIVER TAXI Multiplayer Server is running!");
 });
 
 const wss = new WebSocketServer({ server });
+
 const rooms = new Map();
-let nextPlayerId = 1;
 
 function makeCode() {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let code;
-  do {
-    code = "";
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let code = "";
+
     for (let i = 0; i < 6; i++) {
-      code += chars[Math.floor(Math.random() * chars.length)];
+        code += chars[Math.floor(Math.random() * chars.length)];
     }
-  } while (rooms.has(code));
-  return code;
+
+    return code;
 }
 
 function send(ws, data) {
-  if (ws.readyState === 1) {
-    ws.send(JSON.stringify(data));
-  }
+    if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify(data));
+    }
 }
 
 function broadcast(room, data, except = null) {
-  for (const player of room.players) {
-    if (player !== except) {
-      send(player, data);
+    if (!room) return;
+
+    for (const player of room.players) {
+        if (player !== except) {
+            send(player, data);
+        }
     }
-  }
 }
 
 wss.on("connection", (ws) => {
-  ws.roomCode = null;
-  ws.playerId = String(nextPlayerId++);
+    ws.roomCode = null;
+    ws.playerId = null;
 
-  ws.on("message", (raw) => {
-    let msg;
+    ws.on("message", (raw) => {
+        let msg;
 
-    try {
-      msg = JSON.parse(raw.toString());
-    } catch {
-      return send(ws, {
-        type: "error",
-        message: "Invalid message"
-      });
-    }
+        try {
+            msg = JSON.parse(raw.toString());
+        } catch (e) {
+            send(ws, { type: "error", message: "Noto'g'ri xabar" });
+            return;
+        }
 
-    if (msg.type === "create_room") {
-      if (ws.roomCode) {
-        return send(ws, {
-          type: "error",
-          message: "Already in a room"
+        // XONA YARATISH
+        if (msg.type === "create_room") {
+            let code = makeCode();
+
+            while (rooms.has(code)) {
+                code = makeCode();
+            }
+
+            const room = {
+                code: code,
+                players: [ws]
+            };
+
+            rooms.set(code, room);
+
+            ws.roomCode = code;
+            ws.playerId = msg.player_id || "player_1";
+
+            send(ws, {
+                type: "room_created",
+                code: code,
+                player_id: ws.playerId,
+                players_count: 1
+            });
+
+            return;
+        }
+
+        // XONAGA QO'SHILISH
+        if (msg.type === "join_room") {
+            const code = String(msg.code || "").toUpperCase();
+            const room = rooms.get(code);
+
+            if (!room) {
+                send(ws, {
+                    type: "error",
+                    message: "Xona topilmadi"
+                });
+                return;
+            }
+
+            if (room.players.length >= 8) {
+                send(ws, {
+                    type: "error",
+                    message: "Xona to'la"
+                });
+                return;
+            }
+
+            if (!room.players.includes(ws)) {
+                room.players.push(ws);
+            }
+
+            ws.roomCode = code;
+            ws.playerId = msg.player_id || "player_" + room.players.length;
+
+            send(ws, {
+                type: "room_joined",
+                code: code,
+                player_id: ws.playerId,
+                players_count: room.players.length
+            });
+
+            broadcast(room, {
+                type: "player_joined",
+                player_id: ws.playerId,
+                players_count: room.players.length
+            }, ws);
+
+            return;
+        }
+
+        const room = rooms.get(ws.roomCode);
+
+        if (!room) return;
+
+        // POZITSIYA VA MASHINA MA'LUMOTLARI
+        if (msg.type === "player_update") {
+            broadcast(room, {
+                type: "player_update",
+                player_id: ws.playerId,
+                position: msg.position,
+                rotation: msg.rotation,
+                car_model: msg.car_model,
+                car_type: msg.car_type,
+                speed: msg.speed
+            }, ws);
+
+            return;
+        }
+
+        // POYGANI BOSHLASH
+        if (msg.type === "race_start") {
+            broadcast(room, {
+                type: "race_start",
+                player_id: ws.playerId,
+                start_position: msg.start_position,
+                start_rotation: msg.start_rotation
+            }, ws);
+
+            return;
+        }
+
+        // POYGA NATIJASI
+        if (msg.type === "race_finish") {
+            broadcast(room, {
+                type: "race_finish",
+                player_id: ws.playerId,
+                finish_time: msg.finish_time
+            }, ws);
+
+            return;
+        }
+
+        // OVOZLI CHAT MA'LUMOTLARI
+        if (msg.type === "voice") {
+            broadcast(room, {
+                type: "voice",
+                player_id: ws.playerId,
+                data: msg.data
+            }, ws);
+
+            return;
+        }
+
+        // O'YIN ICHIDAGI BOSHQA XABARLAR
+        if (msg.type === "game_message") {
+            broadcast(room, {
+                type: "game_message",
+                player_id: ws.playerId,
+                data: msg.data
+            }, ws);
+
+            return;
+        }
+    });
+
+    ws.on("close", () => {
+        const code = ws.roomCode;
+        const room = rooms.get(code);
+
+        if (!room) return;
+
+        room.players = room.players.filter(
+            (player) => player !== ws
+        );
+
+        broadcast(room, {
+            type: "player_left",
+            player_id: ws.playerId,
+            players_count: room.players.length
         });
-      }
 
-      const code = makeCode();
-      rooms.set(code, { players: new Set([ws]) });
-      ws.roomCode = code;
+        if (room.players.length === 0) {
+            rooms.delete(code);
+        }
+    });
 
-      return send(ws, {
-        type: "room_created",
-        code,
-        player_id: ws.playerId
-      });
-    }
-
-    if (msg.type === "join_room") {
-      if (ws.roomCode) {
-        return send(ws, {
-          type: "error",
-          message: "Already in a room"
-        });
-      }
-
-      const code = String(msg.code || "").trim().toUpperCase();
-      const room = rooms.get(code);
-
-      if (!room) {
-        return send(ws, {
-          type: "error",
-          message: "Room not found"
-        });
-      }
-
-      if (room.players.size >= 8) {
-        return send(ws, {
-          type: "error",
-          message: "Room is full"
-        });
-      }
-
-      const existingPlayers = [...room.players].map(
-        p => p.playerId
-      );
-
-      room.players.add(ws);
-      ws.roomCode = code;
-
-      send(ws, {
-        type: "room_joined",
-        code,
-        player_id: ws.playerId,
-        existing_players: existingPlayers
-      });
-
-      broadcast(
-        room,
-        {
-          type: "peer_joined",
-          player_id: ws.playerId
-        },
-        ws
-      );
-
-      return;
-    }
-
-    if (msg.type === "leave_room") {
-      return leaveRoom(ws);
-    }
-
-    // Ovozli chat paketlari
-    if (msg.type === "voice_data") {
-      const room = rooms.get(ws.roomCode);
-
-      if (
-        !room ||
-        typeof msg.audio !== "string" ||
-        msg.audio.length > 1400
-      ) {
-        return;
-      }
-
-      broadcast(
-        room,
-        {
-          type: "voice_data",
-          player_id: ws.playerId,
-          audio: msg.audio
-        },
-        ws
-      );
-
-      return;
-    }
-
-    // Mashina holati va modeli
-    if (msg.type === "car_state") {
-      const room = rooms.get(ws.roomCode);
-
-      if (!room) return;
-
-      broadcast(
-        room,
-        {
-          type: "car_state",
-          player_id: ws.playerId,
-          x: Number(msg.x) || 0,
-          y: Number(msg.y) || 0,
-          z: Number(msg.z) || 0,
-          rot_y: Number(msg.rot_y) || 0,
-          speed: Number(msg.speed) || 0,
-          car_id: Number.isInteger(Number(msg.car_id))
-            ? Number(msg.car_id)
-            : 17,
-          car_model:
-            typeof msg.car_model === "string"
-              ? msg.car_model.slice(0, 80)
-              : "",
-          car_type:
-            typeof msg.car_type === "string"
-              ? msg.car_type.slice(0, 40)
-              : "",
-          car_color:
-            typeof msg.car_color === "string"
-              ? msg.car_color
-              : ""
-        },
-        ws
-      );
-    }
-  });
-
-  ws.on("close", () => leaveRoom(ws));
-  ws.on("error", () => leaveRoom(ws));
+    ws.on("error", (err) => {
+        console.log("WebSocket error:", err.message);
+    });
 });
 
-function leaveRoom(ws) {
-  const code = ws.roomCode;
-
-  if (!code) return;
-
-  ws.roomCode = null;
-
-  const room = rooms.get(code);
-
-  if (!room) return;
-
-  room.players.delete(ws);
-
-  broadcast(room, {
-    type: "peer_left",
-    player_id: ws.playerId
-  });
-
-  if (room.players.size === 0) {
-    rooms.delete(code);
-  }
-}
-
-const PORT = Number(process.env.PORT || 8080);
-
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`Multiplayer server listening on ${PORT}`);
+    console.log("CITY DRIVER TAXI server running on port " + PORT);
 });
