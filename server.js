@@ -1,4 +1,3 @@
-
 const http = require("http");
 const { WebSocketServer } = require("ws");
 
@@ -31,7 +30,9 @@ function send(ws, data) {
 
 function broadcast(room, data, except = null) {
   for (const player of room.players) {
-    if (player !== except) send(player, data);
+    if (player !== except) {
+      send(player, data);
+    }
   }
 }
 
@@ -60,9 +61,11 @@ wss.on("connection", (ws) => {
       }
 
       const code = makeCode();
-      const room = { players: new Set([ws]) };
 
-      rooms.set(code, room);
+      rooms.set(code, {
+        players: new Set([ws])
+      });
+
       ws.roomCode = code;
 
       return send(ws, {
@@ -97,7 +100,9 @@ wss.on("connection", (ws) => {
         });
       }
 
-      const existingPlayers = [...room.players].map(p => p.playerId);
+      const existingPlayers = [...room.players].map(
+        p => p.playerId
+      );
 
       room.players.add(ws);
       ws.roomCode = code;
@@ -109,10 +114,14 @@ wss.on("connection", (ws) => {
         existing_players: existingPlayers
       });
 
-      broadcast(room, {
-        type: "peer_joined",
-        player_id: ws.playerId
-      }, ws);
+      broadcast(
+        room,
+        {
+          type: "peer_joined",
+          player_id: ws.playerId
+        },
+        ws
+      );
 
       return;
     }
@@ -121,25 +130,56 @@ wss.on("connection", (ws) => {
       return leaveRoom(ws);
     }
 
+    // Ovoz paketlarini faqat shu xonadagi boshqa o'yinchilarga uzatish.
+    if (msg.type === "voice_data") {
+      const room = rooms.get(ws.roomCode);
+
+      if (
+        !room ||
+        typeof msg.audio !== "string" ||
+        msg.audio.length > 1400
+      ) {
+        return;
+      }
+
+      broadcast(
+        room,
+        {
+          type: "voice_data",
+          player_id: ws.playerId,
+          audio: msg.audio
+        },
+        ws
+      );
+
+      return;
+    }
+
     if (msg.type === "car_state") {
       const room = rooms.get(ws.roomCode);
+
       if (!room) return;
 
-      broadcast(room, {
-        type: "car_state",
-        player_id: ws.playerId,
-        x: Number(msg.x) || 0,
-        y: Number(msg.y) || 0,
-        z: Number(msg.z) || 0,
-        rot_y: Number(msg.rot_y) || 0,
-        speed: Number(msg.speed) || 0,
-        car_id: Number.isInteger(Number(msg.car_id))
-          ? Number(msg.car_id)
-          : 17,
-        car_color: typeof msg.car_color === "string"
-          ? msg.car_color
-          : ""
-      }, ws);
+      broadcast(
+        room,
+        {
+          type: "car_state",
+          player_id: ws.playerId,
+          x: Number(msg.x) || 0,
+          y: Number(msg.y) || 0,
+          z: Number(msg.z) || 0,
+          rot_y: Number(msg.rot_y) || 0,
+          speed: Number(msg.speed) || 0,
+          car_id: Number.isInteger(Number(msg.car_id))
+            ? Number(msg.car_id)
+            : 17,
+          car_color:
+            typeof msg.car_color === "string"
+              ? msg.car_color
+              : ""
+        },
+        ws
+      );
     }
   });
 
@@ -149,11 +189,13 @@ wss.on("connection", (ws) => {
 
 function leaveRoom(ws) {
   const code = ws.roomCode;
+
   if (!code) return;
 
   ws.roomCode = null;
 
   const room = rooms.get(code);
+
   if (!room) return;
 
   room.players.delete(ws);
