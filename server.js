@@ -1,4 +1,4 @@
-```javascript
+
 const http = require("http");
 const { WebSocketServer } = require("ws");
 
@@ -14,12 +14,14 @@ let nextPlayerId = 1;
 function makeCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code;
+
   do {
     code = "";
     for (let i = 0; i < 6; i++) {
       code += chars[Math.floor(Math.random() * chars.length)];
     }
   } while (rooms.has(code));
+
   return code;
 }
 
@@ -132,7 +134,6 @@ wss.on("connection", (ws) => {
         existing_players: existingPlayers
       });
 
-      // Yangi kirgan o'yinchiga mavjud mashinalarni yuborish.
       for (const player of room.players) {
         if (player !== ws && player.lastCarState) {
           send(ws, player.lastCarState);
@@ -151,21 +152,17 @@ wss.on("connection", (ws) => {
       return leaveRoom(ws);
     }
 
-    // Mashina holatini boshqa o'yinchilarga uzatish.
     if (msg.type === "car_state" ||
         msg.type === "player_update") {
-
       const room = rooms.get(ws.roomCode);
       if (!room) return;
 
       const state = makeCarState(ws, msg);
       ws.lastCarState = state;
-
       broadcast(room, state, ws);
       return;
     }
 
-    // Poygani boshlash.
     if (msg.type === "race_start") {
       const room = rooms.get(ws.roomCode);
       if (!room) return;
@@ -182,7 +179,6 @@ wss.on("connection", (ws) => {
       return;
     }
 
-    // Poyga natijasi.
     if (msg.type === "race_finish") {
       const room = rooms.get(ws.roomCode);
       if (!room) return;
@@ -190,15 +186,12 @@ wss.on("connection", (ws) => {
       broadcast(room, {
         type: "race_finish",
         player_id: ws.playerId,
-        finish_time: Number(
-          msg.time ?? msg.finish_time
-        ) || 0
+        finish_time: Number(msg.time ?? msg.finish_time) || 0
       }, ws);
 
       return;
     }
 
-    // Ovozli chat.
     if (msg.type === "voice_data") {
       const room = rooms.get(ws.roomCode);
       if (!room) return;
@@ -207,8 +200,6 @@ wss.on("connection", (ws) => {
         ...msg,
         player_id: ws.playerId
       }, ws);
-
-      return;
     }
   });
 
@@ -243,4 +234,3 @@ const PORT = Number(process.env.PORT || 8080);
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Multiplayer server listening on ${PORT}`);
 });
-```
