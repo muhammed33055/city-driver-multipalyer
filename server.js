@@ -3,15 +3,21 @@ const http = require("http");
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 8080;
+const MAX_PLAYERS = 8;
+const MAX_BUFFER = 256 * 1024;
+const MAX_MESSAGE = 64 * 1024;
 
 const server = http.createServer((req, res) => {
-    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.writeHead(200, {
+        "Content-Type": "text/plain"
+    });
     res.end("CITY DRIVER TAXI Multiplayer Server is running!");
 });
 
 const wss = new WebSocketServer({
     server,
-    perMessageDeflate: false
+    perMessageDeflate: false,
+    maxPayload: MAX_MESSAGE
 });
 
 const rooms = new Map();
@@ -32,13 +38,22 @@ function makeCode() {
 }
 
 function send(ws, data) {
-    if (ws.readyState !== 1) return;
-    if (ws.bufferedAmount > 512 * 1024) return;
+    if (!ws || ws.readyState !== 1) return false;
 
-    ws.send(JSON.stringify(data));
+    // Sekin ulanishlarda navbat haddan tashqari o'sib ketmasin.
+    if (ws.bufferedAmount > MAX_BUFFER) return false;
+
+    try {
+        ws.send(JSON.stringify(data));
+        return true;
+    } catch (error) {
+        return false;
+    }
 }
 
 function broadcast(room, data, except = null) {
+    if (!room) return;
+
     for (const player of room.players) {
         if (player !== except) {
             send(player, data);
@@ -54,10 +69,7 @@ function leaveRoom(ws) {
 
     if (room) {
         room.players.delete(ws);
-
-        if (room.states) {
-            room.states.delete(ws.playerId);
-        }
+        room.states.delete(ws.playerId);
 
         broadcast(room, {
             type: "peer_left",
@@ -73,22 +85,31 @@ function leaveRoom(ws) {
 }
 
 function makeCarState(ws, msg) {
+    const number = (value, fallback = 0) => {
+        const n = Number(value);
+        return Number.isFinite(n) ? n : fallback;
+    };
+
     return {
         type: "car_state",
         player_id: ws.playerId,
-        x: Number(msg.x) || 0,
-        y: Number(msg.y) || 0,
-        z: Number(msg.z) || 0,
-        rot_y: Number(msg.rot_y) || 0,
-        speed: Number(msg.speed) || 0,
-        car_id: Number.isFinite(Number(msg.car_id))
-            ? Number(msg.car_id) : 0,
+
+        x: number(msg.x),
+        y: number(msg.y),
+        z: number(msg.z),
+        rot_y: number(msg.rot_y),
+        speed: number(msg.speed),
+
+        car_id: number(msg.car_id, 0),
         car_model: typeof msg.car_model === "string"
-            ? msg.car_model : "",
+            ? msg.car_model.slice(0, 200)
+            : "",
         car_type: typeof msg.car_type === "string"
-            ? msg.car_type : "",
+            ? msg.car_type.slice(0, 100)
+            : "",
         car_color: typeof msg.car_color === "string"
-            ? msg.car_color : ""
+            ? msg.car_color.slice(0, 50)
+            : ""
     };
 }
 
@@ -137,6 +158,7 @@ wss.on("connection", (ws) => {
                 player_id: ws.playerId
             });
 
+            console.log("Room created:", code);
             return;
         }
 
@@ -164,7 +186,7 @@ wss.on("connection", (ws) => {
                 return;
             }
 
-            if (room.players.size >= 8) {
+            if (room.players.size >= MAX_PLAYERS) {
                 send(ws, {
                     type: "error",
                     message: "Room is full"
@@ -193,15 +215,12 @@ wss.on("connection", (ws) => {
                 player_id: ws.playerId
             }, ws);
 
-            // Yangi o'yinchiga avvalgi mashinalar holatini yuborish
-            for (const [id, state] of room.states) {
-                if (id !== ws.playerId) {
-                    send(ws, {
-                        ...state
-                    });
-                }
+            // Yangi o'yinchiga oldingi mashinalar holatini yuborish.
+            for (const state of room.states.values()) {
+                send(ws, state);
             }
 
+            console.log("Player joined:", ws.playerId, "Room:", code);
             return;
         }
 
@@ -212,7 +231,6 @@ wss.on("connection", (ws) => {
         }
 
         const room = rooms.get(ws.roomCode);
-
         if (!room) return;
 
         // MASHINA HOLATI
@@ -227,13 +245,18 @@ wss.on("connection", (ws) => {
 
         // OVOZLI CHAT
         if (msg.type === "voice_data") {
-            if (typeof msg.data !== "string") return;
-            if (msg.data.length > 20000) return;
+            const audio = typeof msg.audio === "string"
+                ? msg.audio
+                : typeof msg.data === "string"
+                    ? msg.data
+                    : "";
+
+            if (!audio || audio.length > 20000) return;
 
             broadcast(room, {
                 type: "voice_data",
                 player_id: ws.playerId,
-                data: msg.data
+                audio: audio
             }, ws);
 
             return;
@@ -262,11 +285,12 @@ wss.on("connection", (ws) => {
         leaveRoom(ws);
     });
 
-    ws.on("error", () => {
+    ws.on("error", (error) => {
+        console.log("Socket error:", error.message);
         leaveRoom(ws);
     });
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-    console.log("Multiplayer server listening on " + PORT);
+    console.log("CITY DRIVER TAXI server listening on port " + PORT);
 });
