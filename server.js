@@ -61,11 +61,7 @@ wss.on("connection", (ws) => {
       }
 
       const code = makeCode();
-
-      rooms.set(code, {
-        players: new Set([ws])
-      });
-
+      rooms.set(code, { players: new Set([ws]) });
       ws.roomCode = code;
 
       return send(ws, {
@@ -130,7 +126,7 @@ wss.on("connection", (ws) => {
       return leaveRoom(ws);
     }
 
-    // Ovoz paketlarini faqat shu xonadagi boshqa o'yinchilarga uzatish.
+    // Ovozli chat paketlari
     if (msg.type === "voice_data") {
       const room = rooms.get(ws.roomCode);
 
@@ -155,6 +151,7 @@ wss.on("connection", (ws) => {
       return;
     }
 
+    // Mashina holati va modeli
     if (msg.type === "car_state") {
       const room = rooms.get(ws.roomCode);
 
@@ -173,6 +170,14 @@ wss.on("connection", (ws) => {
           car_id: Number.isInteger(Number(msg.car_id))
             ? Number(msg.car_id)
             : 17,
+          car_model:
+            typeof msg.car_model === "string"
+              ? msg.car_model.slice(0, 80)
+              : "",
+          car_type:
+            typeof msg.car_type === "string"
+              ? msg.car_type.slice(0, 40)
+              : "",
           car_color:
             typeof msg.car_color === "string"
               ? msg.car_color
