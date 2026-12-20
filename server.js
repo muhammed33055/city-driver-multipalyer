@@ -2,235 +2,186 @@
 const http = require("http");
 const { WebSocketServer } = require("ws");
 
+const PORT = process.env.PORT || 8080;
 const server = http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("CITY DRIVER TAXI Multiplayer Server is running!");
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("CITY DRIVER TAXI Multiplayer Server is running!");
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({
+    server,
+    perMessageDeflate: false
+});
+
 const rooms = new Map();
-let nextPlayerId = 1;
+const playerRooms = new Map();
 
 function makeCode() {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let code;
-
-  do {
-    code = "";
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let code = "";
     for (let i = 0; i < 6; i++) {
-      code += chars[Math.floor(Math.random() * chars.length)];
+        code += chars[Math.floor(Math.random() * chars.length)];
     }
-  } while (rooms.has(code));
-
-  return code;
+    return code;
 }
 
 function send(ws, data) {
-  if (ws.readyState === 1) {
+    if (ws.readyState !== 1) return;
+    if (ws.bufferedAmount > 512 * 1024) return;
     ws.send(JSON.stringify(data));
-  }
 }
 
 function broadcast(room, data, except = null) {
-  for (const player of room.players) {
-    if (player !== except) send(player, data);
-  }
+    for (const player of room.players.values()) {
+        if (player !== except) send(player, data);
+    }
 }
 
-function makeCarState(ws, msg) {
-  return {
-    type: "car_state",
-    player_id: ws.playerId,
-    x: Number(msg.x) || 0,
-    y: Number(msg.y) || 0,
-    z: Number(msg.z) || 0,
-    rot_y: Number(msg.rot_y) || 0,
-    speed: Number(msg.speed) || 0,
-    car_id: Number.isInteger(Number(msg.car_id))
-      ? Number(msg.car_id) : 0,
-    car_model: typeof msg.car_model === "string"
-      ? msg.car_model : "",
-    car_type: typeof msg.car_type === "string"
-      ? msg.car_type : "",
-    car_color: typeof msg.car_color === "string"
-      ? msg.car_color : ""
-  };
+function removePlayer(ws) {
+    const id = ws.playerId;
+    const code = playerRooms.get(id);
+    if (!code) return;
+
+    const room = rooms.get(code);
+    if (room) {
+        room.players.delete(id);
+        room.states.delete(id);
+
+        broadcast(room, {
+            type: "player_left",
+            player_id: id
+        });
+
+        if (room.players.size === 0) rooms.delete(code);
+    }
+
+    playerRooms.delete(id);
 }
 
 wss.on("connection", (ws) => {
-  ws.roomCode = null;
-  ws.playerId = String(nextPlayerId++);
-  ws.lastCarState = null;
+    ws.playerId = Math.random().toString(36).slice(2, 12);
 
-  ws.on("message", (raw) => {
-    let msg;
+    ws.on("message", (raw) => {
+        let msg;
 
-    try {
-      msg = JSON.parse(raw.toString());
-    } catch {
-      return send(ws, {
-        type: "error",
-        message: "Invalid message"
-      });
-    }
-
-    if (msg.type === "create_room") {
-      if (ws.roomCode) {
-        return send(ws, {
-          type: "error",
-          message: "Already in a room"
-        });
-      }
-
-      const code = makeCode();
-      const room = { players: new Set([ws]) };
-
-      rooms.set(code, room);
-      ws.roomCode = code;
-
-      return send(ws, {
-        type: "room_created",
-        code,
-        player_id: ws.playerId
-      });
-    }
-
-    if (msg.type === "join_room") {
-      if (ws.roomCode) {
-        return send(ws, {
-          type: "error",
-          message: "Already in a room"
-        });
-      }
-
-      const code = String(msg.code || "").trim().toUpperCase();
-      const room = rooms.get(code);
-
-      if (!room) {
-        return send(ws, {
-          type: "error",
-          message: "Room not found"
-        });
-      }
-
-      if (room.players.size >= 8) {
-        return send(ws, {
-          type: "error",
-          message: "Room is full"
-        });
-      }
-
-      const existingPlayers = [...room.players].map(
-        p => p.playerId
-      );
-
-      room.players.add(ws);
-      ws.roomCode = code;
-
-      send(ws, {
-        type: "room_joined",
-        code,
-        player_id: ws.playerId,
-        existing_players: existingPlayers
-      });
-
-      for (const player of room.players) {
-        if (player !== ws && player.lastCarState) {
-          send(ws, player.lastCarState);
+        try {
+            msg = JSON.parse(raw.toString());
+        } catch {
+            return;
         }
-      }
 
-      broadcast(room, {
-        type: "peer_joined",
-        player_id: ws.playerId
-      }, ws);
+        if (!msg || typeof msg.type !== "string") return;
 
-      return;
-    }
+        if (msg.type === "create_room") {
+            let code = makeCode();
+            while (rooms.has(code)) code = makeCode();
 
-    if (msg.type === "leave_room") {
-      return leaveRoom(ws);
-    }
+            const room = {
+                players: new Map(),
+                states: new Map()
+            };
 
-    if (msg.type === "car_state" ||
-        msg.type === "player_update") {
-      const room = rooms.get(ws.roomCode);
-      if (!room) return;
+            room.players.set(ws.playerId, ws);
+            rooms.set(code, room);
+            playerRooms.set(ws.playerId, code);
 
-      const state = makeCarState(ws, msg);
-      ws.lastCarState = state;
-      broadcast(room, state, ws);
-      return;
-    }
+            send(ws, {
+                type: "room_created",
+                room_code: code,
+                player_id: ws.playerId
+            });
+            return;
+        }
 
-    if (msg.type === "race_start") {
-      const room = rooms.get(ws.roomCode);
-      if (!room) return;
+        if (msg.type === "join_room") {
+            const code = String(msg.room_code || "").toUpperCase();
+            const room = rooms.get(code);
 
-      broadcast(room, {
-        type: "race_start",
-        player_id: ws.playerId,
-        x: Number(msg.x) || 0,
-        y: Number(msg.y) || 0,
-        z: Number(msg.z) || 0,
-        rot_y: Number(msg.rot_y) || 0
-      }, ws);
+            if (!room) {
+                send(ws, { type: "error", message: "Room not found" });
+                return;
+            }
 
-      return;
-    }
+            room.players.set(ws.playerId, ws);
+            playerRooms.set(ws.playerId, code);
 
-    if (msg.type === "race_finish") {
-      const room = rooms.get(ws.roomCode);
-      if (!room) return;
+            send(ws, {
+                type: "room_joined",
+                room_code: code,
+                player_id: ws.playerId
+            });
 
-      broadcast(room, {
-        type: "race_finish",
-        player_id: ws.playerId,
-        finish_time: Number(msg.time ?? msg.finish_time) || 0
-      }, ws);
+            for (const [id, state] of room.states) {
+                if (id !== ws.playerId) {
+                    send(ws, {
+                        type: "player_state",
+                        player_id: id,
+                        ...state
+                    });
+                }
+            }
 
-      return;
-    }
+            broadcast(room, {
+                type: "player_joined",
+                player_id: ws.playerId
+            }, ws);
+            return;
+        }
 
-    if (msg.type === "voice_data") {
-      const room = rooms.get(ws.roomCode);
-      if (!room) return;
+        const code = playerRooms.get(ws.playerId);
+        const room = rooms.get(code);
+        if (!room) return;
 
-      broadcast(room, {
-        ...msg,
-        player_id: ws.playerId
-      }, ws);
-    }
-  });
+        if (msg.type === "player_state" || msg.type === "car_state") {
+            const state = {
+                x: Number(msg.x) || 0,
+                y: Number(msg.y) || 0,
+                z: Number(msg.z) || 0,
+                rot_y: Number(msg.rot_y) || 0,
+                car_id: Number(msg.car_id) || 0,
+                car_model: String(msg.car_model || ""),
+                car_color: String(msg.car_color || "")
+            };
 
-  ws.on("close", () => leaveRoom(ws));
-  ws.on("error", () => leaveRoom(ws));
+            room.states.set(ws.playerId, state);
+
+            broadcast(room, {
+                type: "player_state",
+                player_id: ws.playerId,
+                ...state
+            }, ws);
+            return;
+        }
+
+        if (msg.type === "voice_data") {
+            if (typeof msg.data !== "string") return;
+            if (msg.data.length > 20000) return;
+
+            broadcast(room, {
+                type: "voice_data",
+                player_id: ws.playerId,
+                data: msg.data
+            }, ws);
+            return;
+        }
+
+        if (msg.type === "race_start" || msg.type === "race_finish") {
+            broadcast(room, {
+                ...msg,
+                player_id: ws.playerId
+            });
+            return;
+        }
+
+        if (msg.type === "leave_room") {
+            removePlayer(ws);
+        }
+    });
+
+    ws.on("close", () => removePlayer(ws));
+    ws.on("error", () => removePlayer(ws));
 });
 
-function leaveRoom(ws) {
-  const code = ws.roomCode;
-  if (!code) return;
-
-  ws.roomCode = null;
-  ws.lastCarState = null;
-
-  const room = rooms.get(code);
-  if (!room) return;
-
-  room.players.delete(ws);
-
-  broadcast(room, {
-    type: "peer_left",
-    player_id: ws.playerId
-  });
-
-  if (room.players.size === 0) {
-    rooms.delete(code);
-  }
-}
-
-const PORT = Number(process.env.PORT || 8080);
-
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`Multiplayer server listening on ${PORT}`);
+    console.log("Multiplayer server listening on " + PORT);
 });
